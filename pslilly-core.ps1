@@ -17,7 +17,7 @@
     file, You can obtain one at https://mozilla.org/MPL/2.0/.
 #>
 
-$script:LillyVersion = '0.8'
+$script:LillyVersion = '0.9'
 
 # ---------------------------------------------------------------------------
 # Settings. Shared with the console client (pslilly.ps1) through lily.conf;
@@ -33,12 +33,18 @@ $script:LillySchema = [ordered]@{
     scrollback           = @{ Type = 'int';    Default = '5000';             Help = 'lines of history kept in the window' }
     base_fg              = @{ Type = 'color';  Default = 'default';          Help = 'normal text color' }
     base_bg              = @{ Type = 'color';  Default = 'default';          Help = 'window background' }
-    public_fg            = @{ Type = 'color';  Default = 'white';            Help = 'public message text' }
-    public_bg            = @{ Type = 'color';  Default = 'dark_blue';        Help = 'public message background' }
-    public_style         = @{ Type = 'style';  Default = 'normal';           Help = 'normal, bold, italic, underline (combine freely)' }
-    private_fg           = @{ Type = 'color';  Default = 'yellow';           Help = 'private message text' }
-    private_bg           = @{ Type = 'color';  Default = 'dark_blue';        Help = 'private message background' }
-    private_style        = @{ Type = 'style';  Default = 'normal';           Help = 'normal, bold, italic, underline' }
+    public_fg            = @{ Type = 'color';  Default = 'white';            Help = 'public message header line ("-> From ...")' }
+    public_bg            = @{ Type = 'color';  Default = 'dark_blue';        Help = 'public message header background' }
+    public_style         = @{ Type = 'style';  Default = 'bold underline';   Help = 'header: normal, bold, italic, underline (combine freely)' }
+    public_body_fg       = @{ Type = 'color';  Default = 'default';          Help = 'public message text ("- ..."); default = same as the header' }
+    public_body_bg       = @{ Type = 'color';  Default = 'default';          Help = 'public message text background; default = same as the header' }
+    public_body_style    = @{ Type = 'style';  Default = 'normal';           Help = 'public message text: normal, bold, italic, underline' }
+    private_fg           = @{ Type = 'color';  Default = 'yellow';           Help = 'private message header line (">> Private message from ...")' }
+    private_bg           = @{ Type = 'color';  Default = 'dark_blue';        Help = 'private message header background' }
+    private_style        = @{ Type = 'style';  Default = 'bold underline';   Help = 'header: normal, bold, italic, underline' }
+    private_body_fg      = @{ Type = 'color';  Default = 'default';          Help = 'private message text; default = same as the header' }
+    private_body_bg      = @{ Type = 'color';  Default = 'default';          Help = 'private message text background; default = same as the header' }
+    private_body_style   = @{ Type = 'style';  Default = 'normal';           Help = 'private message text: normal, bold, italic, underline' }
     emote_fg             = @{ Type = 'color';  Default = 'purple';           Help = 'emote text' }
     emote_bg             = @{ Type = 'color';  Default = 'green';            Help = 'emote background' }
     emote_style          = @{ Type = 'style';  Default = 'normal';           Help = 'normal, bold, italic, underline' }
@@ -75,9 +81,10 @@ $script:LillySchema = [ordered]@{
     continuation_pattern = @{ Type = 'regex';  Default = '^\s*-\s';          Help = 'plain-text mode: body lines' }
     last_user            = @{ Type = 'string'; Default = '';                 Help = 'name used last time'; Hidden = $true }
     window               = @{ Type = 'string'; Default = '';                 Help = 'window position and size'; Hidden = $true }
+    settings_version     = @{ Type = 'int';    Default = '2';                Help = 'for upgrading lily.conf'; Hidden = $true }
 }
 $script:LillyAliases = @{ server = 'default_server'; port = 'default_port'; emote_fb = 'emote_fg' }
-$script:LillyClasses = @('public', 'private', 'emote', 'system', 'mine', 'command', 'spell')
+$script:LillyClasses = @('public', 'public_body', 'private', 'private_body', 'emote', 'system', 'mine', 'command', 'spell')
 
 # Windows Terminal "Campbell" colors, so the window looks like the console version
 $script:LillyRgb = @{
@@ -155,6 +162,17 @@ function Read-LillyConfig([string]$path) {
             $seen[$k] = $true
         }
         $complete = @($LillySchema.Keys | Where-Object { -not $seen.ContainsKey($_) }).Count -eq 0
+        # Upgrade files from before settings_version 2 (PSLilly 0.8 and older):
+        # message headers became bold + underlined by default. Only the old
+        # default value 'normal' is changed.
+        if (-not $seen.ContainsKey('settings_version')) {
+            foreach ($k in 'public_style', 'private_style') {
+                if ("$($vals[$k])".Trim().ToLower() -eq 'normal') { $vals[$k] = $LillySchema[$k].Default }
+            }
+            $complete = $false   # so the upgraded file is saved
+        }
+    } else {
+        $seen = @{}
     }
     return @{ Values = $vals; Complete = $complete }
 }
@@ -202,6 +220,12 @@ function Update-LillyDerived($s) {
             } catch { Write-LillyNote $s "${cls}_style: $($_.Exception.Message)" 'error' }
         }
         $s.Styles[$cls] = $st
+    }
+    # message text: colors not set = the header's colors
+    foreach ($m in 'public', 'private') {
+        $b = $s.Styles["${m}_body"]
+        if ($null -eq $b.Fg) { $b.Fg = $s.Styles[$m].Fg }
+        if ($null -eq $b.Bg) { $b.Bg = $s.Styles[$m].Bg }
     }
     # error notes and plain notes reuse the system style, errors in red
     $s.Styles['error'] = @{ Fg = [ConsoleColor]::Red; Bg = $null; Bold = $false; Italic = $false; Underline = $false }
@@ -1424,6 +1448,7 @@ function Show-LillyPlainLine($s, [string]$line, [int]$skip = 0) {
     $kind = Get-LillyLineClass $s $line
     $style = $null
     if ($kind -eq 'private' -and $s.PrivUser) { $style = $s.PrivUser }
+    if ($kind -eq 'private_body' -and $s.PrivUser) { $style = Get-LillyBodyUserStyle $s.PrivUser }
     Write-LillyLine $s $line.Substring([Math]::Min($skip, $line.Length)) $kind $style -Continue:($skip -gt 0)
 }
 
@@ -1443,7 +1468,10 @@ function Get-LillyLineClass($s, [string]$line) {
     }
     if ($rx.public -and $rx.public.IsMatch($line)) { $s.Cls = 'public'; return 'public' }
     if ($rx.emote  -and $rx.emote.IsMatch($line))  { $s.Cls = 'emote';  return 'emote' }
-    if ($s.Cls -and $rx.continuation -and $rx.continuation.IsMatch($line)) { return $s.Cls }
+    if ($s.Cls -and $rx.continuation -and $rx.continuation.IsMatch($line)) {
+        if ($s.Cls -in 'public', 'private') { return "$($s.Cls)_body" }
+        return $s.Cls
+    }
     $s.Cls = $null
     return ''
 }
@@ -1563,6 +1591,13 @@ function Format-LillyEvent($s, $ev, $p, [string]$src, [string]$srcB, [bool]$self
     return "[$ev] $src $($rest -join ' ')"
 }
 
+# A per-person style on the message text: their colors and italics, but not
+# bold or underline (those are for the header line)
+function Get-LillyBodyUserStyle($us) {
+    if (-not $us) { return $null }
+    return @{ Fg = $us.Fg; Bg = $us.Bg; Bold = $false; Italic = $us.Italic; Underline = $false }
+}
+
 # Message body: " - " then the text; extra lines indented to match
 function Write-LillyBody($s, [string]$val, [string]$cls, $style) {
     $first = $true
@@ -1596,7 +1631,7 @@ function Show-LillyNotify($s, $p) {
                 if ($recips.Count) { $h += ', to ' + (Join-LillyNames $s $recips) }
                 Write-LillyLine $s '' ''
                 Write-LillyLine $s "${h}:" 'public'
-                Write-LillyBody $s $val 'public' $null
+                Write-LillyBody $s $val 'public_body' $null
             }
             'private' {
                 $us = $s.UserStyles[(Get-LillyUserKey $src)]
@@ -1604,7 +1639,7 @@ function Show-LillyNotify($s, $p) {
                 if ($recips.Count -gt 1) { $h += ', to ' + (Join-LillyNames $s $recips) }
                 Write-LillyLine $s '' ''
                 Write-LillyLine $s "${h}:" 'private' $us
-                Write-LillyBody $s $val 'private' $us
+                Write-LillyBody $s $val 'private_body' (Get-LillyBodyUserStyle $us)
                 if (-not $self) {
                     $s.LastFrom = $src -replace '\s+', '_'
                     $s.Out.Add(@{ Type = 'alert'; From = $src })
@@ -1620,7 +1655,7 @@ function Show-LillyNotify($s, $p) {
             'pa' {
                 Write-LillyLine $s '' ''
                 Write-LillyLine $s (' ** ' + $(if ($ts) { "($ts) " }) + "Public address from ${srcB}:") 'private'
-                Write-LillyBody $s $val 'private' $null
+                Write-LillyBody $s $val 'private_body' $null
                 $s.Out.Add(@{ Type = 'alert'; From = $src })
             }
             default {
@@ -1954,9 +1989,13 @@ function Show-LillyHelp($s) {
     Write-LillyNote $s "Keys: : = last person who sent to you ($lf), ; = last person you sent to ($lt), Tab = complete a name," 'command'
     Write-LillyNote $s '      PgUp/PgDn = scroll, Ctrl+Home/End = top/bottom, Up/Down = history, Ctrl+Z/Y = undo/redo' 'command'
     Write-LillyNote $s 'Style preview:'
-    foreach ($cls in 'public', 'private', 'emote', 'system', 'mine', 'command', 'spell') {
-        Write-LillyLine $s "  this is $cls text" $cls
+    $preview = [ordered]@{
+        public = ' -> From someone, to a discussion:'; public_body = ' - public message text'
+        private = ' >> Private message from someone:';  private_body = ' - private message text'
+        emote = '> someone waves'; system = '*** someone has entered lily ***'
+        mine = 'a line you sent'; command = '$$! output'; spell = 'a mispeled word'
     }
+    foreach ($cls in $preview.Keys) { Write-LillyLine $s ('  ' + $preview[$cls] + "   ($cls)") $cls }
 }
 
 function Show-LillyUserStyle($s, [string]$key) {

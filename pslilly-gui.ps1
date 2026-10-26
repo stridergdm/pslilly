@@ -137,6 +137,11 @@ namespace PsLilly {
         public static POINT GetScroll(IntPtr h) { POINT p = new POINT(); SendMessagePoint(h, 0x04DD, IntPtr.Zero, ref p); return p; }
         public static void SetScroll(IntPtr h, POINT p) { SendMessagePoint(h, 0x04DE, IntPtr.Zero, ref p); }
 
+        // EM_GETFIRSTVISIBLELINE / EM_LINESCROLL: line numbers, so no 16-bit
+        // pixel limit (EM_SETSCROLLPOS jumps once the text is ~65,000 px tall)
+        public static int FirstVisibleLine(IntPtr h) { return SendMessage(h, 0x00CE, IntPtr.Zero, IntPtr.Zero).ToInt32(); }
+        public static void LineScroll(IntPtr h, int lines) { SendMessage(h, 0x00B6, IntPtr.Zero, new IntPtr(lines)); }
+
         // WM_VSCROLL: 0 line up, 1 line down, 2 page up, 3 page down, 6 top, 7 bottom
         public static void Scroll(IntPtr h, int code) { SendMessage(h, 0x0115, new IntPtr(code), IntPtr.Zero); }
 
@@ -371,9 +376,9 @@ function Add-PaneText([string]$text, $look, [int]$hang) {
 function Show-Records($recs) {
     if ($recs.Count -eq 0) { return }
     $h = $out.Handle
-    $atBottom = [PsLilly.Win]::AtBottom($h)
+    $atBottom = Test-PaneAtBottom
     $selS = $out.SelectionStart; $selL = $out.SelectionLength
-    $pos = [PsLilly.Win]::GetScroll($h)
+    $first = [PsLilly.Win]::FirstVisibleLine($h)
     [PsLilly.Win]::SetRedraw($h, $false)
     try {
         $plain = @{ Fg = $G.BaseFg; Bg = $G.BaseBg; Font = (Get-StyledFont $false $false $false) }
@@ -386,7 +391,13 @@ function Show-Records($recs) {
         }
         if ($atBottom) { $selS = [Math]::Max(0, $selS - (Limit-Scrollback)) }
         $out.Select([Math]::Min($selS, $out.TextLength), $selL)
-        if ($atBottom) { [PsLilly.Win]::Scroll($h, 7) } else { [PsLilly.Win]::SetScroll($h, $pos) }
+        # Select() can scroll to where the cursor is, so put the view back
+        # by line number afterwards (pixel positions break on long histories)
+        if ($atBottom) { [PsLilly.Win]::Scroll($h, 7) }
+        else {
+            $now = [PsLilly.Win]::FirstVisibleLine($h)
+            if ($now -ne $first) { [PsLilly.Win]::LineScroll($h, $first - $now) }
+        }
     } finally {
         [PsLilly.Win]::SetRedraw($h, $true)
         $out.Invalidate()
@@ -410,8 +421,16 @@ function Limit-Scrollback {
     return $cut
 }
 
+# Is the end of the text on screen? (by position, not the scroll bar, which
+# is unreliable on long histories)
+function Test-PaneAtBottom {
+    if ($out.TextLength -eq 0) { return $true }
+    $y = $out.GetPositionFromCharIndex($out.TextLength - 1).Y
+    return $y -lt $out.ClientSize.Height
+}
+
 function Update-MoreBelow {
-    $stMore.Text = if ([PsLilly.Win]::AtBottom($out.Handle)) { '' } else { 'More below - PgDn or Ctrl+End' }
+    $stMore.Text = if (Test-PaneAtBottom) { '' } else { 'More below - PgDn or Ctrl+End' }
 }
 
 function Move-Pane([int]$code) {

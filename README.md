@@ -121,8 +121,10 @@ Colors: `black`, `dark_blue`, `dark_green`, `dark_cyan`, `dark_red`, `dark_purpl
 | `input_lines` | `3` | Height of the typing box |
 | `scrollback` | `5000` | Lines kept in the window |
 | `base_fg`, `base_bg` | `default` | Normal text and background |
-| `public_fg` / `_bg` / `_style` | `white` on `dark_blue` | Public messages |
-| `private_fg` / `_bg` / `_style` | `yellow` on `dark_blue` | Private messages |
+| `public_fg` / `_bg` / `_style` | `white` on `dark_blue`, `bold underline` | Public message header line (`-> From bob, to cafe:`) |
+| `public_body_fg` / `_bg` / `_style` | `default`, `normal` | Public message text; `default` colours = same as the header |
+| `private_fg` / `_bg` / `_style` | `yellow` on `dark_blue`, `bold underline` | Private message header line (`>> Private message from bob:`) |
+| `private_body_fg` / `_bg` / `_style` | `default`, `normal` | Private message text; `default` colours = same as the header |
 | `emote_fg` / `_bg` / `_style` | `purple` on `green` | Emotes |
 | `system_fg` / `_bg` / `_style` | `default` | Arrivals, departures, blurbs... |
 | `mine_fg` / `_bg` / `_style` | `dark_gray` | The lines you send (window) |
@@ -140,8 +142,13 @@ Colors: `black`, `dark_blue`, `dark_green`, `dark_cyan`, `dark_red`, `dark_purpl
 | `slcp` | `on` | Use SLCP (off = plain text, coloured with the `*_pattern` settings) |
 | `showsent`, `logfile` | `off`, (empty) | Debugging: show sent bytes; keep a transcript |
 
+Styles like `bold underline` show in the window only; the console version uses
+just the colours. Settings files from PSLilly 0.8 and older are upgraded once:
+a header style of `normal` becomes `bold underline` (anything else you chose is kept).
+
 **Per-person styles:** `$$user strider yellow on dark_red bold` styles private
-messages from strider (`$$user` lists them, `$$user strider off` removes it).
+messages from strider - their colours apply to the whole message, bold and
+underline to the header line only (`$$user` lists them, `$$user strider off` removes it).
 
 **Your own ASCII replacements:** `$$map ’ '` (or `$$map U+2019 '`) changes what a
 character is sent as; `$$map` lists yours, `$$map ’ off` goes back to the built-in one.
