@@ -1139,6 +1139,7 @@ $reader = {
 
     # ---- plain text lines (slcp off, banners, command output) ----------------
     $script:cls = $null
+    $script:prevBlank = $true
     function Get-LineClass([string]$line) {
         $rx = $sync.Rx
         if ($line -match '^\s*$') { $script:cls = $null; return $null }
@@ -1167,6 +1168,10 @@ $reader = {
 
     function Show-PlainLine([string]$line, [int]$skip = 0) {
         $kind  = Get-LineClass $line
+        # set emotes apart (e.g. in /review), like public/private messages
+        if ($kind -eq 'emote' -and $skip -eq 0 -and -not $script:prevBlank -and
+            $sync.Rx.emote -and $sync.Rx.emote.IsMatch($line)) { Out-Styled "`n" $null }
+        $script:prevBlank = ($line -match '^\s*$')
         $style = if ($kind) { $sync.Style[$kind] } else { $null }
         if ($kind -eq 'private' -and $script:privUser) { $style = $script:privUser }
         Out-Styled $line.Substring([Math]::Min($skip, $line.Length)) $style
@@ -1334,6 +1339,7 @@ $reader = {
                     if ($ts) { $inner += $ts }
                     if ($recips.Count) { $inner += 'to ' + (Join-Names $recips) }
                     $h = '> ' + $(if ($inner) { "($($inner -join ', ')) " }) + $src
+                    Out-Styled "`n" $null
                     Write-Wrapped '' '> ' ($h + $val) $st
                 }
                 'pa' {

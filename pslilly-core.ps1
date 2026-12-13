@@ -1031,6 +1031,7 @@ function New-LillySession([string]$ConfigPath) {
         Pending      = ''
         Printed      = 0
         OpenPartial  = $false
+        LastBlank    = $true
         Tail         = ''
         Slcp         = $true
         OptionsSent  = $false
@@ -1084,17 +1085,20 @@ function Write-LillyLine($s, [string]$text, [string]$cls = '', $style = $null, [
     if ($s.OpenPartial -and -not $Continue) { $s.Out.Add(@{ Type = 'newline' }) }
     $s.OpenPartial = $false
     $s.Out.Add(@{ Type = 'line'; Text = $text; Class = $cls; Style = $style; Hang = $hang })
+    $s.LastBlank = ($text -match '^\s*$')
     if ($s.LogFile) { try { Add-Content -LiteralPath $s.LogFile -Value $text } catch {} }
 }
 function Write-LillyPartial($s, [string]$text) {
     $s.Out.Add(@{ Type = 'partial'; Text = $text })
     $s.OpenPartial = $true
+    $s.LastBlank = $false
     if ($s.LogFile) { try { Add-Content -LiteralPath $s.LogFile -Value $text -NoNewline } catch {} }
 }
 # pslilly's own messages
 function Write-LillyNote($s, [string]$text, [string]$cls = 'system') {
     if ($s.OpenPartial) { $s.Out.Add(@{ Type = 'newline' }); $s.OpenPartial = $false }
     $s.Out.Add(@{ Type = 'line'; Text = $text; Class = $cls; Style = $null; Hang = 0 })
+    $s.LastBlank = $false
 }
 function Set-LillyStatus($s, [string]$text) {
     $s.Status = $text
@@ -1446,6 +1450,10 @@ function Invoke-LillyLine($s, [string]$line, [int]$skip = 0) {
 # Plain text: color it using the *_pattern settings
 function Show-LillyPlainLine($s, [string]$line, [int]$skip = 0) {
     $kind = Get-LillyLineClass $s $line
+    if ($kind -eq 'emote' -and $skip -eq 0 -and -not $s.LastBlank -and -not $s.OpenPartial -and
+        $s.Rx.emote -and $s.Rx.emote.IsMatch($line)) {
+        Write-LillyLine $s '' ''   # set emotes apart (e.g. in /review), like public/private
+    }
     $style = $null
     if ($kind -eq 'private' -and $s.PrivUser) { $style = $s.PrivUser }
     if ($kind -eq 'private_body' -and $s.PrivUser) { $style = Get-LillyBodyUserStyle $s.PrivUser }
@@ -1650,6 +1658,7 @@ function Show-LillyNotify($s, $p) {
                 if ($ts) { $inner += $ts }
                 if ($recips.Count) { $inner += 'to ' + (Join-LillyNames $s $recips) }
                 $h = '> ' + $(if ($inner) { "($($inner -join ', ')) " }) + $src
+                if (-not $s.LastBlank) { Write-LillyLine $s '' '' }
                 Write-LillyLine $s ($h + $val) 'emote' $null 2
             }
             'pa' {
