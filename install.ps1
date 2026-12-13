@@ -18,7 +18,10 @@
 param(
     [string]$Destination = (Join-Path $env:LOCALAPPDATA 'Programs\PSLilly'),
     [switch]$NoShortcuts,     # for testing: only copy files and write settings
-    [switch]$Quiet            # no message boxes
+    [switch]$Quiet,           # no message boxes
+    # Used by PSLilly's $$update (keep these working in every version):
+    [switch]$Update,          # update an existing copy, then start PSLilly again
+    [int]$WaitPid = 0         # first wait for this PSLilly to close
 )
 
 # ===========================================================================
@@ -36,7 +39,7 @@ $Starter = [ordered]@{
 # ===========================================================================
 
 $ErrorActionPreference = 'Stop'
-$Version = '0.9'
+$Version = '0.91'
 $src = $PSScriptRoot
 $files = @('pslilly-gui.ps1', 'pslilly-core.ps1', 'pslilly.ps1', 'pslilly.ico', 'uninstall.ps1', 'README.txt')
 $onWindows = [Environment]::OSVersion.Platform -eq 'Win32NT'
@@ -47,7 +50,30 @@ function Show-Message([string]$text, [string]$buttons = 'OK', [string]$icon = 'I
     return [string][System.Windows.Forms.MessageBox]::Show($text, 'PSLilly', $buttons, $icon)
 }
 
+$DefaultDestination = Join-Path $env:LOCALAPPDATA 'Programs\PSLilly'
+
+# Start PSLilly the way the shortcuts do (no console window)
+function Start-PSLilly([string]$dir) {
+    $ps    = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    $host_ = Join-Path $env:SystemRoot 'System32\conhost.exe'
+    $runArgs = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$(Join-Path $dir 'pslilly-gui.ps1')`""
+    if (Test-Path -LiteralPath $host_) { Start-Process -FilePath $host_ -ArgumentList "--headless `"$ps`" $runArgs" -WorkingDirectory $dir }
+    else { Start-Process -FilePath $ps -ArgumentList $runArgs -WorkingDirectory $dir -WindowStyle Hidden }
+}
+
 try {
+    if ($WaitPid -gt 0) {
+        # PSLilly is closing so its files can be replaced
+        try { $p = Get-Process -Id $WaitPid -ErrorAction Stop; [void]$p.WaitForExit(30000) } catch {}
+        Start-Sleep -Milliseconds 500
+    }
+    if ($Update) {
+        $Quiet = $true
+        # a copy somewhere else (not installed by Install.cmd): just replace its files
+        $here = [IO.Path]::GetFullPath($Destination).TrimEnd('\')
+        $def  = [IO.Path]::GetFullPath($DefaultDestination).TrimEnd('\')
+        if ($here -ne $def) { $NoShortcuts = $true }
+    }
     Write-Host "Installing PSLilly $Version to $Destination ..."
 
     # --- files ---------------------------------------------------------------
@@ -125,6 +151,7 @@ try {
     }
 
     Write-Host 'Done.'
+    if ($Update) { Start-PSLilly $Destination; exit 0 }
     $answer = Show-Message "PSLilly is installed.`n`nTo start it, double-click PSLilly on your desktop (or find it in the Start menu).`n`nStart it now?" 'YesNo' 'Information'
     if ($answer -eq 'Yes' -and -not $NoShortcuts) {
         Start-Process -FilePath (Join-Path ([Environment]::GetFolderPath('Desktop')) 'PSLilly.lnk')
@@ -132,6 +159,13 @@ try {
     exit 0
 } catch {
     Write-Host "Install failed: $($_.Exception.Message)" -ForegroundColor Red
+    if ($Update) {
+        # always tell someone, then start the old copy again if it's still there
+        $Quiet = $false
+        $null = Show-Message "PSLilly could not be updated:`n`n$($_.Exception.Message)`n`nYou can download it by hand from https://github.com/stridergdm/pslilly/releases" 'OK' 'Error'
+        if (Test-Path -LiteralPath (Join-Path $Destination 'pslilly-gui.ps1')) { Start-PSLilly $Destination }
+        exit 1
+    }
     $null = Show-Message "PSLilly could not be installed:`n`n$($_.Exception.Message)" 'OK' 'Error'
     exit 1
 }

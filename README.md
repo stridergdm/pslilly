@@ -45,8 +45,9 @@ The installer needs no administrator rights. It puts PSLilly in
 `%LOCALAPPDATA%\Programs\PSLilly`, makes Desktop and Start-menu shortcuts, and adds
 PSLilly to **Settings > Apps** so it can be uninstalled like any other program.
 
-- **Updating:** download the new version and run Install.cmd again. Settings and
-  the saved password are kept.
+- **Updating:** from 0.91 on, type `$$update` in PSLilly (it also checks once a day
+  and tells you when there's a new version). Or download the new version and run
+  Install.cmd again. Either way, settings and the saved password are kept.
 - **Uninstalling:** Settings > Apps > Installed apps > PSLilly > Uninstall. It asks
   whether to keep your settings.
 - To change the settings a new install starts with (server, font size, alert sound,
@@ -111,7 +112,9 @@ Type `$$` to see every setting with its current value. Change one with
 
 Colors: `black`, `dark_blue`, `dark_green`, `dark_cyan`, `dark_red`, `dark_purple`,
 `dark_yellow`, `gray`, `dark_gray`, `blue`, `green`, `cyan`, `red`, `purple`,
-`yellow`, `white`, `default`. Styles (window): `normal`, `bold`, `italic`,
+`yellow`, `white`, `default` - or any colour as a hex code, `#RRGGBB` (e.g. `#FFFF00`
+for bright yellow; `#FF0` works too). The window shows hex colours exactly; the console
+version uses the nearest of its 16 colours. Styles (window): `normal`, `bold`, `italic`,
 `underline`, combined freely.
 
 | Setting | Default | What it does |
@@ -140,13 +143,14 @@ Colors: `black`, `dark_blue`, `dark_green`, `dark_cyan`, `dark_red`, `dark_purpl
 | `ascii`, `accent_marks` | `on`, `off` | ASCII conversion; `e'` instead of `e` for accents |
 | `spellcheck`, `spell_language` | `on`, `auto` | Spell checking (Windows) |
 | `slcp` | `on` | Use SLCP (off = plain text, coloured with the `*_pattern` settings) |
+| `update_check` | `on` | Once a day, check for a newer PSLilly and say so (window) |
 | `showsent`, `logfile` | `off`, (empty) | Debugging: show sent bytes; keep a transcript |
 
 Styles like `bold underline` show in the window only; the console version uses
 just the colours. Settings files from PSLilly 0.8 and older are upgraded once:
 a header style of `normal` becomes `bold underline` (anything else you chose is kept).
 
-**Per-person styles:** `$$user strider yellow on dark_red bold` styles private
+**Per-person styles:** `$$user strider yellow on dark_red bold` (or `$$user strider #FF8800 on black`) styles private
 messages from strider - their colours apply to the whole message, bold and
 underline to the header line only (`$$user` lists them, `$$user strider off` removes it).
 
@@ -169,6 +173,8 @@ character is sent as; `$$map` lists yours, `$$map ’ off` goes back to the buil
 | `$$clear` | Clear the message pane - window |
 | `$$send <text>` | Send text exactly as typed |
 | `$$reload` | Re-read `lily.conf` |
+| `$$version` | Which PSLilly this is |
+| `$$update` | Check for a newer PSLilly; if there is one, show what's new and offer to install it (PSLilly closes, updates and starts again; settings and saved password are kept) - window |
 | `$$quit` | Close PSLilly |
 
 ## Files

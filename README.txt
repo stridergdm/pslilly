@@ -34,6 +34,8 @@ HANDY THINGS
   - Copy and paste work as usual (Ctrl+C, Ctrl+V).
   - Pressing Up in the typing strip brings back what you sent before.
   - If the connection drops, PSLilly reconnects by itself.
+  - If PSLilly says a new version is available, type  $$update  and press
+    Enter, then click Yes. PSLilly closes, updates and opens again.
 
 LEAVING
   Just close the window.
@@ -44,7 +46,8 @@ IF SOMETHING LOOKS WRONG
 
 -------------------------------------------------------------------------
 For whoever looks after this computer:
-  Update:     unzip the new version and double-click Install.cmd again.
+  Update:     type $$update in PSLilly (0.91 and later), or unzip the new
+              version and double-click Install.cmd again.
               Settings and the saved password are kept.
   Uninstall:  Settings > Apps > Installed apps > PSLilly > Uninstall.
   Installed:  %LOCALAPPDATA%\Programs\PSLilly  (settings: lily.conf there).

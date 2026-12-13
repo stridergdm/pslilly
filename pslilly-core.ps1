@@ -17,7 +17,7 @@
     file, You can obtain one at https://mozilla.org/MPL/2.0/.
 #>
 
-$script:LillyVersion = '0.9'
+$script:LillyVersion = '0.91'
 
 # ---------------------------------------------------------------------------
 # Settings. Shared with the console client (pslilly.ps1) through lily.conf;
@@ -75,6 +75,7 @@ $script:LillySchema = [ordered]@{
     spell_language       = @{ Type = 'string'; Default = 'auto';             Help = 'e.g. en-US, or auto = Windows language' }
     showsent             = @{ Type = 'bool';   Default = 'off';              Help = 'show the bytes of each line sent' }
     logfile              = @{ Type = 'string'; Default = '';                 Help = 'transcript file ("off" to stop)' }
+    update_check         = @{ Type = 'bool';   Default = 'on';               Help = 'once a day, check GitHub for a newer PSLilly (window)' }
     private_pattern      = @{ Type = 'regex';  Default = '^\s*>>\s*(\([\d:]+\)\s*)?Private message from (?<from>[^,:]+)'; Help = 'plain-text mode: private message' }
     public_pattern       = @{ Type = 'regex';  Default = '^\s*->\s*(\([\d:]+\)\s*)?From\s';  Help = 'plain-text mode: public message' }
     emote_pattern        = @{ Type = 'regex';  Default = '^\s*>\s+\S';       Help = 'plain-text mode: emote' }
@@ -82,6 +83,7 @@ $script:LillySchema = [ordered]@{
     last_user            = @{ Type = 'string'; Default = '';                 Help = 'name used last time'; Hidden = $true }
     window               = @{ Type = 'string'; Default = '';                 Help = 'window position and size'; Hidden = $true }
     settings_version     = @{ Type = 'int';    Default = '2';                Help = 'for upgrading lily.conf'; Hidden = $true }
+    update_last          = @{ Type = 'string'; Default = '';                 Help = 'date of the last automatic update check'; Hidden = $true }
 }
 $script:LillyAliases = @{ server = 'default_server'; port = 'default_port'; emote_fb = 'emote_fg' }
 $script:LillyClasses = @('public', 'public_body', 'private', 'private_body', 'emote', 'system', 'mine', 'command', 'spell')
@@ -100,8 +102,23 @@ function Test-LillyWindows { [Environment]::OSVersion.Platform -eq 'Win32NT' }
 
 function ConvertTo-LillyBool([string]$v) { $v -match '^(on|true|1|yes)$' }
 
-# "dark_blue" -> [ConsoleColor]::DarkBlue; "default" -> $null
+# "#FFFF00" or "#FF0" -> "#FFFF00"; anything else -> $null
+function ConvertTo-LillyHexColor([string]$name) {
+    $t = "$name".Trim()
+    if ($t -match '^#([0-9a-fA-F]{6})$') { return '#' + $Matches[1].ToUpper() }
+    if ($t -match '^#([0-9a-fA-F])([0-9a-fA-F])([0-9a-fA-F])$') {
+        return ('#' + $Matches[1] + $Matches[1] + $Matches[2] + $Matches[2] + $Matches[3] + $Matches[3]).ToUpper()
+    }
+    return $null
+}
+
+# "dark_blue" -> [ConsoleColor]::DarkBlue; "#FFFF00" -> "#FFFF00"; "default" -> $null
 function ConvertTo-LillyColor([string]$name) {
+    if ("$name".Trim().StartsWith('#')) {
+        $h = ConvertTo-LillyHexColor $name
+        if ($h) { return $h }
+        throw "Unknown color '$name'. Hex colors look like #FFFF00 (red, green, blue: 00 to FF each)."
+    }
     $n = ($name -replace '[\s_-]', '').ToLower()
     if (-not $n -or $n -in 'default', 'none', 'off') { return $null }
     $map = @{ purple = 'Magenta'; darkpurple = 'DarkMagenta'; grey = 'Gray'; darkgrey = 'DarkGray';
@@ -109,7 +126,16 @@ function ConvertTo-LillyColor([string]$name) {
     if ($map.ContainsKey($n)) { $n = $map[$n] }
     $match = [Enum]::GetNames([ConsoleColor]) | Where-Object { $_ -eq $n } | Select-Object -First 1
     if ($match) { return [ConsoleColor]$match }
-    throw "Unknown color '$name'. Try: black, dark_blue, dark_green, dark_cyan, dark_red, dark_purple, dark_yellow, gray, dark_gray, blue, green, cyan, red, purple, yellow, white, default"
+    throw "Unknown color '$name'. Try: black, dark_blue, dark_green, dark_cyan, dark_red, dark_purple, dark_yellow, gray, dark_gray, blue, green, cyan, red, purple, yellow, white, default, or a hex color like #FFFF00"
+}
+
+# A color from ConvertTo-LillyColor -> @(r, g, b)
+function Get-LillyRgb($c) {
+    $t = [string]$c
+    if ($t.StartsWith('#') -and $t.Length -eq 7) {
+        return @([Convert]::ToInt32($t.Substring(1, 2), 16), [Convert]::ToInt32($t.Substring(3, 2), 16), [Convert]::ToInt32($t.Substring(5, 2), 16))
+    }
+    return $LillyRgb[$t]
 }
 
 # A style: any of "yellow", "yellow on dark_red", "on dark_red", "yellow dark_red",
@@ -1058,6 +1084,9 @@ function New-LillySession([string]$ConfigPath) {
         ShowSent     = $false
         LogFile      = $null
         Commands     = [System.Collections.Generic.List[object]]::new()
+        Update       = $null      # running update check / download
+        AutoUpdate   = $false     # the window turns this on: daily check
+        UpdateRetry  = [DateTime]::MinValue
         SpellReady   = $false
         SpellNote    = $null
         ExtraHelp    = @()
@@ -1264,6 +1293,7 @@ function Invoke-LillyTick($s) {
     }
     if ($s.State -eq 'connected') { Invoke-LillyKeepalive $s }
     Update-LillyCommands $s
+    Update-LillyUpdate $s
 }
 
 function Invoke-LillyConnectFailed($s, [string]$msg) {
@@ -1988,6 +2018,8 @@ function Show-LillyHelp($s) {
         '  $$disconnect              disconnect (no automatic reconnecting)',
         '  $$send <text>             send text to the server exactly as typed',
         '  $$reload                  re-read lily.conf',
+        '  $$version                 show which PSLilly this is',
+        '  $$update                  check for a newer PSLilly and offer to install it',
         '  $$quit                    close pslilly'
     ) + $s.ExtraHelp
     foreach ($l in $cmds) { Write-LillyNote $s $l 'command' }
@@ -2083,6 +2115,173 @@ function Invoke-LillyMapCommand($s, [string]$arg) {
     Write-LillyNote $s ("{0} will be sent as: {1} (saved)" -f $glyph, $plain)
 }
 
+# ---------------------------------------------------------------------------
+# Version and updates (GitHub releases)
+# ---------------------------------------------------------------------------
+$script:LillyReleaseApi = 'https://api.github.com/repos/stridergdm/pslilly/releases/latest'
+$script:LillyReleasePage = 'https://github.com/stridergdm/pslilly/releases/latest'
+
+function Show-LillyVersion($s) {
+    Write-LillyNote $s "PSLilly $LillyVersion"
+    Write-LillyNote $s "  installed in $PSScriptRoot" 'command'
+    Write-LillyNote $s "  PowerShell $($PSVersionTable.PSVersion), updates: $LillyReleasePage" 'command'
+}
+
+# "v0.91" / "0.91" -> [version] 0.91 (each part compared as a number), or $null
+function ConvertTo-LillyVersion([string]$v) {
+    $t = "$v".Trim() -replace '^[vV]', ''
+    if ($t -notmatch '^\d+(\.\d+){0,3}$') { return $null }
+    if ($t -notmatch '\.') { $t += '.0' }
+    return [version]$t
+}
+
+function Test-LillyNewer([string]$latest, [string]$current = $LillyVersion) {
+    $a = ConvertTo-LillyVersion $latest; $b = ConvertTo-LillyVersion $current
+    return ($null -ne $a -and $null -ne $b -and $a -gt $b)
+}
+
+# Run a script block in the background (like $$!), for network work
+function Start-LillyBackground($s, [scriptblock]$code, [object[]]$argList, [string]$mode, $info) {
+    $rs = [runspacefactory]::CreateRunspace()
+    $rs.Open()
+    $ps = [powershell]::Create()
+    $ps.Runspace = $rs
+    $null = $ps.AddScript($code.ToString())
+    foreach ($a in $argList) { $null = $ps.AddArgument($a) }
+    $s.Update = @{ PS = $ps; RS = $rs; Async = $ps.BeginInvoke(); Mode = $mode; Info = $info; Started = [DateTime]::UtcNow }
+}
+
+$script:LillyReleaseQuery = {
+    param($api)
+    $ErrorActionPreference = 'Stop'
+    # Windows PowerShell 5.1 may not offer TLS 1.2 by default; GitHub needs it
+    try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch {}
+    $r = Invoke-RestMethod -Uri $api -Headers @{ 'User-Agent' = 'PSLilly'; 'Accept' = 'application/vnd.github+json' } -TimeoutSec 30
+    $zip = @($r.assets | Where-Object { $_.name -match '^PSLilly-.*\.zip$' }) + @($r.assets | Where-Object { $_.name -like '*.zip' })
+    [pscustomobject]@{
+        Tag   = [string]$r.tag_name
+        Notes = [string]$r.body
+        Page  = [string]$r.html_url
+        Zip   = $(if ($zip.Count) { [string]$zip[0].browser_download_url } else { '' })
+        Size  = $(if ($zip.Count) { [long]$zip[0].size } else { 0 })
+    }
+}
+
+$script:LillyReleaseDownload = {
+    param($url, $version)
+    $ErrorActionPreference = 'Stop'
+    try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch {}
+    $base = Join-Path ([IO.Path]::GetTempPath()) ("PSLilly-update-" + $version)
+    if (Test-Path -LiteralPath $base) { Remove-Item -LiteralPath $base -Recurse -Force }
+    New-Item -ItemType Directory -Path $base -Force | Out-Null
+    $zip = Join-Path $base 'PSLilly.zip'
+    $old = $ProgressPreference; $ProgressPreference = 'SilentlyContinue'   # much faster in 5.1
+    try { Invoke-WebRequest -Uri $url -OutFile $zip -UseBasicParsing -Headers @{ 'User-Agent' = 'PSLilly' } -TimeoutSec 120 }
+    finally { $ProgressPreference = $old }
+    Expand-Archive -LiteralPath $zip -DestinationPath $base -Force
+    $inst = Get-ChildItem -LiteralPath $base -Recurse -Filter 'install.ps1' | Select-Object -First 1
+    if (-not $inst) { throw 'the download has no install.ps1 in it' }
+    if (Get-Command Unblock-File -ErrorAction SilentlyContinue) {
+        Get-ChildItem -LiteralPath $inst.DirectoryName -File | ForEach-Object { try { Unblock-File -LiteralPath $_.FullName } catch {} }
+    }
+    $inst.DirectoryName
+}
+
+# $$update (Manual) or the daily check
+function Start-LillyUpdateCheck($s, [switch]$Manual) {
+    if ($s.Update) {
+        if ($Manual) { Write-LillyNote $s 'Already checking for an update...' }
+        return
+    }
+    if ($Manual) { Write-LillyNote $s "Checking for a newer PSLilly (you have $LillyVersion)..." }
+    Start-LillyBackground $s $LillyReleaseQuery @($LillyReleaseApi) 'check' @{ Manual = [bool]$Manual }
+}
+
+# Called from the window after you say Yes to an update
+function Start-LillyUpdateDownload($s, $offer) {
+    if ($s.Update) { return }
+    Write-LillyNote $s "Downloading PSLilly $($offer.Version)..."
+    Start-LillyBackground $s $LillyReleaseDownload @($offer.Zip, $offer.Version) 'download' $offer
+}
+
+# Daily automatic check (window only: AutoUpdate), quietly, at most once a day
+function Test-LillyAutoUpdateDue($s) {
+    if (-not $s.AutoUpdate -or $s.Update) { return $false }
+    if (-not (ConvertTo-LillyBool $s.Cfg.update_check)) { return $false }
+    if ([DateTime]::UtcNow -lt $s.UpdateRetry) { return $false }
+    return ("$($s.Cfg.update_last)" -ne (Get-Date).ToString('yyyy-MM-dd'))
+}
+
+function Update-LillyUpdate($s) {
+    if (-not $s.Update) {
+        if (Test-LillyAutoUpdateDue $s) { Start-LillyUpdateCheck $s }
+        return
+    }
+    $u = $s.Update
+    if (-not $u.Async.IsCompleted) {
+        if (([DateTime]::UtcNow - $u.Started).TotalMinutes -gt 5) { try { $null = $u.PS.BeginStop($null, $null) } catch {} }
+        return
+    }
+    $s.Update = $null
+    $res = $null; $err = $null
+    try {
+        $res = @($u.PS.EndInvoke($u.Async)) | Select-Object -Last 1
+        if ($u.PS.Streams.Error.Count) { $err = "$($u.PS.Streams.Error[0])" }
+    } catch { $err = $_.Exception.GetBaseException().Message }
+    try { $u.PS.Dispose(); $u.RS.Dispose() } catch {}
+    if ($u.Mode -eq 'check') { Complete-LillyUpdateCheck $s $u.Info.Manual $res $err }
+    else { Complete-LillyUpdateDownload $s $u.Info $res $err }
+}
+
+function Complete-LillyUpdateCheck($s, [bool]$manual, $res, $err) {
+    if ($err -or -not $res) {
+        if ($manual) { Write-LillyNote $s "Could not check for updates: $(if ($err) { $err } else { 'no answer' })" 'error' }
+        else { $s.UpdateRetry = [DateTime]::UtcNow.AddHours(1) }   # offline? try again later
+        return
+    }
+    if (-not $manual) {
+        $today = (Get-Date).ToString('yyyy-MM-dd')
+        $s.Cfg['update_last'] = $today; $s.FileCfg['update_last'] = $today
+        Save-LillyConfig $s
+    }
+    $latest = "$($res.Tag)" -replace '^[vV]', ''
+    if (-not (Test-LillyNewer $latest)) {
+        if ($manual) { Write-LillyNote $s "You have the latest PSLilly ($LillyVersion)." }
+        return
+    }
+    $offer = @{ Version = $latest; Notes = "$($res.Notes)"; Zip = $res.Zip; Page = $res.Page; Size = $res.Size }
+    if (-not $manual) {
+        Write-LillyNote $s "*** PSLilly $latest is available (you have $LillyVersion) - type `$`$update to install it ***"
+        return
+    }
+    if (-not $res.Zip -or -not (Test-LillyWindows)) {
+        Write-LillyNote $s "PSLilly $latest is available (you have $LillyVersion): $($res.Page)"
+        return
+    }
+    Write-LillyNote $s "PSLilly $latest is available (you have $LillyVersion)."
+    $s.Out.Add(@{ Type = 'update-offer'; Offer = $offer })
+}
+
+function Complete-LillyUpdateDownload($s, $offer, $dir, $err) {
+    if ($err -or -not $dir -or -not (Test-Path -LiteralPath (Join-Path "$dir" 'install.ps1'))) {
+        Write-LillyNote $s "The update could not be downloaded: $(if ($err) { $err } else { 'no installer found' })" 'error'
+        Write-LillyNote $s "  You can get it by hand from $($offer.Page)" 'error'
+        return
+    }
+    $s.Out.Add(@{ Type = 'update-ready'; Dir = "$dir"; Offer = $offer })
+}
+
+# Start the new version's installer in its own process: it waits for this
+# PSLilly to close, copies the files over this copy (settings are kept),
+# and starts PSLilly again. The caller closes PSLilly right after.
+function Start-LillyInstaller($s, [string]$dir) {
+    $ps = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    $argList = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden',
+                 '-File', "`"$(Join-Path $dir 'install.ps1')`"",
+                 '-Update', '-WaitPid', $PID, '-Destination', "`"$PSScriptRoot`"")
+    Start-Process -FilePath $ps -ArgumentList $argList -WindowStyle Hidden
+}
+
 # A line that started with $$. Returns 'quit' to close pslilly.
 function Invoke-LillyLocalCommand($s, [string]$cmd) {
     $cmd = $cmd.Trim()
@@ -2107,6 +2306,8 @@ function Invoke-LillyLocalCommand($s, [string]$cmd) {
         ''           { Show-LillyHelp $s; return }
         'help'       { Show-LillyHelp $s; return }
         'quit'       { return 'quit' }
+        'version'    { Show-LillyVersion $s; return }
+        'update'     { Start-LillyUpdateCheck $s -Manual; return }
         'send'       {
             if ($null -ne $arg) { try { Send-LillyRaw $s $arg } catch { Write-LillyNote $s '*** Not connected. ***' 'error' } }
             return
@@ -2158,8 +2359,8 @@ function Invoke-LillyLocalCommand($s, [string]$cmd) {
             if ($arg -notmatch '^\d+$') { Write-LillyNote $s 'Use a whole number.' 'error'; return }
         }
         'color' {
-            try { $null = ConvertTo-LillyColor $arg } catch { Write-LillyNote $s $_.Exception.Message 'error'; return }
-            $new = $arg.ToLower()
+            try { $c = ConvertTo-LillyColor $arg } catch { Write-LillyNote $s $_.Exception.Message 'error'; return }
+            $new = if ("$c".StartsWith('#')) { $c } else { $arg.ToLower() }
         }
         'style' {
             try { $x = ConvertTo-LillyStyle $arg } catch { Write-LillyNote $s $_.Exception.Message 'error'; return }

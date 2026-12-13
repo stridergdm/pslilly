@@ -111,7 +111,33 @@ $Schema = [ordered]@{
 # Alternate names accepted in the file or in $$ commands
 $Aliases = @{ server = 'default_server'; port = 'default_port'; emote_fb = 'emote_fg' }
 
+# The classic 16 console colors (what the color names mean), to find the
+# console color nearest a hex color
+$ConsoleRgb = [ordered]@{
+    Black = @(0, 0, 0);         DarkBlue = @(0, 0, 128);      DarkGreen = @(0, 128, 0)
+    DarkCyan = @(0, 128, 128);  DarkRed = @(128, 0, 0);       DarkMagenta = @(128, 0, 128)
+    DarkYellow = @(128, 128, 0); Gray = @(192, 192, 192);     DarkGray = @(128, 128, 128)
+    Blue = @(0, 0, 255);        Green = @(0, 255, 0);         Cyan = @(0, 255, 255)
+    Red = @(255, 0, 0);         Magenta = @(255, 0, 255);     Yellow = @(255, 255, 0)
+    White = @(255, 255, 255)
+}
+
 function ConvertTo-ConsoleColor([string]$name) {
+    # "#FFFF00" / "#FF0": a console has only 16 colors, so use the nearest one
+    $t = "$name".Trim()
+    if ($t.StartsWith('#')) {
+        if ($t -match '^#([0-9a-fA-F])([0-9a-fA-F])([0-9a-fA-F])$') { $t = '#' + $Matches[1] * 2 + $Matches[2] * 2 + $Matches[3] * 2 }
+        if ($t -notmatch '^#[0-9a-fA-F]{6}$') { throw "Unknown color '$name'. Hex colors look like #FFFF00 (red, green, blue: 00 to FF each)." }
+        $r = [Convert]::ToInt32($t.Substring(1, 2), 16); $g = [Convert]::ToInt32($t.Substring(3, 2), 16); $b = [Convert]::ToInt32($t.Substring(5, 2), 16)
+        $best = 'White'; $bestD = [double]::MaxValue
+        foreach ($k in $ConsoleRgb.Keys) {
+            $c = $ConsoleRgb[$k]
+            # weighted distance (eyes are most sensitive to green)
+            $d = 2 * ($r - $c[0]) * ($r - $c[0]) + 4 * ($g - $c[1]) * ($g - $c[1]) + 3 * ($b - $c[2]) * ($b - $c[2])
+            if ($d -lt $bestD) { $bestD = $d; $best = $k }
+        }
+        return [ConsoleColor]$best
+    }
     $n = ($name -replace '[\s_-]', '').ToLower()
     if (-not $n -or $n -in 'default', 'none', 'off') { return $null }
     $map = @{ purple = 'Magenta'; darkpurple = 'DarkMagenta'; grey = 'Gray'; darkgrey = 'DarkGray';
@@ -120,7 +146,7 @@ function ConvertTo-ConsoleColor([string]$name) {
     # Name lookup that works in both Windows PowerShell 5.1 and PowerShell 7
     $match = [Enum]::GetNames([ConsoleColor]) | Where-Object { $_ -eq $n } | Select-Object -First 1
     if ($match) { return [ConsoleColor]$match }
-    throw "Unknown color '$name'. Try: black, dark_blue, dark_green, dark_cyan, dark_red, dark_purple, dark_yellow, gray, dark_gray, blue, green, cyan, red, purple, yellow, white, default"
+    throw "Unknown color '$name'. Try: black, dark_blue, dark_green, dark_cyan, dark_red, dark_purple, dark_yellow, gray, dark_gray, blue, green, cyan, red, purple, yellow, white, default, or a hex color like #FFFF00"
 }
 
 function Read-ConfigFile([string]$path) {
@@ -251,7 +277,7 @@ $sync = [hashtable]::Synchronized(@{
     InSel      = @()     #   selected text: start, length
     UserStyle  = @{}     # user_<name> -> @(fg, bg) for private messages from that person
     NameSet    = [hashtable]::Synchronized(@{})  # words in user/discussion names (never misspelled)
-    Version    = '0.6'
+    Version    = '0.91'
     Style      = [hashtable]::Synchronized(@{})
     Rx         = [hashtable]::Synchronized(@{})
 })
@@ -1990,6 +2016,7 @@ function Show-LocalHelp {
     Say '  $$map <char> <text>              send a character as <text> (off = built-in, $$map lists)' Gray
     Say '  $$send <text>            send text to the server as-is' Gray
     Say '  $$reload                 re-read lily.conf' Gray
+    Say '  $$version                which PSLilly this is' Gray
     Say '  $$quit                   disconnect' Gray
     $spellState = if ($script:SpellReady) { 'on' } elseif ($script:SpellNote) { $script:SpellNote } else { 'off' }
     Say 'Editing: Ctrl+Z undo, Ctrl+Y redo, Esc clears the line, Up/Down for history' Gray
@@ -2130,6 +2157,7 @@ function Invoke-LocalCommand([string]$cmd) {
         ''       { Show-LocalHelp; return }
         'help'   { Show-LocalHelp; return }
         'quit'   { return 'quit' }
+        'version' { Say "PSLilly $($sync.Version) (console version). Updates: https://github.com/stridergdm/pslilly/releases"; return }
         'user'   { Invoke-UserCommand $arg; return }
         'map'    { Invoke-MapCommand $arg; return }
         'send'   { if ($null -ne $arg) { Send-Line $arg }; return }

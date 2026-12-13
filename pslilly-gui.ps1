@@ -29,6 +29,7 @@
 
     $$ lists settings and commands. $$! <command> runs PowerShell;
     $$!> <command> runs it and sends the output lines to Lily.
+    $$version shows the version; $$update checks for a newer one and installs it.
 
 .NOTES
     This Source Code Form is subject to the terms of the Mozilla Public
@@ -250,6 +251,7 @@ $K = [System.Windows.Forms.Keys]
 # State
 # ---------------------------------------------------------------------------
 $s = New-LillySession $Config
+$s.AutoUpdate = $true          # daily check for a newer PSLilly (setting update_check)
 if ($Server) { $s.Server = $Server }
 if ($Port)   { $s.Port = $Port }
 $s.ExtraHelp = @(
@@ -261,6 +263,8 @@ $s.ExtraHelp = @(
 $G = @{
     InPump       = $false
     Stick        = $true      # message pane follows new lines (you're at the bottom)
+    UpdateOffer  = $null
+    UpdateReady  = $null
     FixScroll    = $false     # put the pane back at the bottom on the next pump
     Recheck      = $false     # re-measure the pane's position on the next pump
     Away         = $false     # another window has the focus
@@ -296,7 +300,8 @@ $G = @{
 # ---------------------------------------------------------------------------
 function ConvertTo-DrawColor($cc, [System.Drawing.Color]$default) {
     if ($null -eq $cc) { return $default }
-    $rgb = $LillyRgb[[string]$cc]
+    $rgb = Get-LillyRgb $cc
+    if (-not $rgb) { return $default }
     return [System.Drawing.Color]::FromArgb($rgb[0], $rgb[1], $rgb[2])
 }
 
@@ -506,16 +511,56 @@ function Read-Records {
             'login-failed'  { $action = 'failed' }
             'need-login'    { $action = 'login' }
             'need-password' { $action = 'login' }
+            'update-offer'  { $G.UpdateOffer = $r.Offer }
+            'update-ready'  { $G.UpdateReady = $r }
         }
     }
     if ($restyle) { Update-Appearance }
     Show-Records $draw
     if ($alert) { Invoke-Alert }
+    if ($G.UpdateOffer) {
+        $null = $form.BeginInvoke([Action]{ $o = $G.UpdateOffer; $G.UpdateOffer = $null; if ($o) { Confirm-Update $o } })
+    }
+    if ($G.UpdateReady) {
+        $null = $form.BeginInvoke([Action]{ $r = $G.UpdateReady; $G.UpdateReady = $null; if ($r) { Install-Update $r } })
+    }
     if ($action) {
         # after this tick finishes, so the network keeps running behind the box
         $G.LoginMessage = if ($action -eq 'failed') { 'That name or password was not accepted.' } else { '' }
         $null = $form.BeginInvoke([Action]{ Start-Login -ForceDialog -Message $G.LoginMessage })
     }
+}
+
+# $$update found a newer version: ask before installing
+function Confirm-Update($offer) {
+    # what's new: the release notes up to their "Install or update" part
+    $keep = @()
+    foreach ($l in ("$($offer.Notes)" -split "\r?\n")) {
+        $l = $l.TrimEnd()
+        if ($l -match '^#+\s*(Install|Updat)') { break }
+        if ($l -and $l -notmatch '^#+\s*What') { $keep += ($l -replace '^#+\s*', '') }
+    }
+    if ($keep.Count -gt 14) { $keep = @($keep[0..13]) + '...' }
+    $notes = ($keep -join "`n") -replace '\*\*', '' -replace '`', '' -replace '\[([^\]]+)\]\([^)]+\)', '$1'
+    $msg = "PSLilly $($offer.Version) is available (you have $LillyVersion).`n`n$notes`n`nInstall it now? PSLilly will close, update itself and start again. Your settings and saved password are kept."
+    $G.DialogOpen = $true
+    try { $ans = [System.Windows.Forms.MessageBox]::Show($form, $msg, 'PSLilly update', 'YesNo', 'Question') }
+    finally { $G.DialogOpen = $false }
+    if ("$ans" -eq 'Yes') { Start-LillyUpdateDownload $s $offer }
+    else { Write-LillyNote $s "Not now. Type `$`$update whenever you're ready." }
+}
+
+# Downloaded: hand over to the new installer and close
+function Install-Update($r) {
+    try {
+        Start-LillyInstaller $s $r.Dir
+    } catch {
+        Write-LillyNote $s "Could not start the installer: $($_.Exception.Message)" 'error'
+        return
+    }
+    Write-LillyNote $s "Installing PSLilly $($r.Offer.Version) - PSLilly will start again in a moment..."
+    Show-Records @()
+    $form.Close()
 }
 
 function Invoke-Alert {
