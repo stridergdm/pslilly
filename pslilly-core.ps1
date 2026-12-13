@@ -1478,16 +1478,30 @@ function Invoke-LillyLine($s, [string]$line, [int]$skip = 0) {
 }
 
 # Plain text: color it using the *_pattern settings
+# /review shows each line with "# " in front ("# > (16:05, to cafe), bob waves");
+# recognize the message under it
+function Get-LillyReviewText([string]$line) { $line -replace '^#(\s|$)', '' }
+
+# A new emote, not the server's wrapped second line of one: it starts with
+# "> (time, to ...)", or the line before wasn't part of an emote
+function Test-LillyEmoteStart($s, [string]$text, [string]$prevCls) {
+    if ($text -match '^\s*>\s+\(') { return $true }
+    return $prevCls -ne 'emote'
+}
+
 function Show-LillyPlainLine($s, [string]$line, [int]$skip = 0) {
-    $kind = Get-LillyLineClass $s $line
+    $probe = Get-LillyReviewText $line
+    $prevCls = $s.Cls
+    $kind = Get-LillyLineClass $s $probe
     if ($kind -eq 'emote' -and $skip -eq 0 -and -not $s.LastBlank -and -not $s.OpenPartial -and
-        $s.Rx.emote -and $s.Rx.emote.IsMatch($line)) {
+        $s.Rx.emote -and $s.Rx.emote.IsMatch($probe) -and (Test-LillyEmoteStart $s $probe $prevCls)) {
         Write-LillyLine $s '' ''   # set emotes apart (e.g. in /review), like public/private
     }
     $style = $null
     if ($kind -eq 'private' -and $s.PrivUser) { $style = $s.PrivUser }
     if ($kind -eq 'private_body' -and $s.PrivUser) { $style = Get-LillyBodyUserStyle $s.PrivUser }
     Write-LillyLine $s $line.Substring([Math]::Min($skip, $line.Length)) $kind $style -Continue:($skip -gt 0)
+    if ($probe -match '^\s*$') { $s.LastBlank = $true }   # a bare "#" line in /review counts as blank
 }
 
 function Get-LillyLineClass($s, [string]$line) {

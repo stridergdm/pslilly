@@ -1193,11 +1193,17 @@ $reader = {
     }
 
     function Show-PlainLine([string]$line, [int]$skip = 0) {
-        $kind  = Get-LineClass $line
-        # set emotes apart (e.g. in /review), like public/private messages
-        if ($kind -eq 'emote' -and $skip -eq 0 -and -not $script:prevBlank -and
-            $sync.Rx.emote -and $sync.Rx.emote.IsMatch($line)) { Out-Styled "`n" $null }
-        $script:prevBlank = ($line -match '^\s*$')
+        # /review puts "# " in front of each line; recognize the message under it
+        $probe = $line -replace '^#(\s|$)', ''
+        $prevCls = $script:cls
+        $kind  = Get-LineClass $probe
+        # set emotes apart (e.g. in /review), like public/private messages - but
+        # not the server's wrapped second line of one (no "(time, to ...)", and
+        # the line before was an emote)
+        $isStart = ($probe -match '^\s*>\s+\(') -or ($prevCls -ne 'emote')
+        if ($kind -eq 'emote' -and $skip -eq 0 -and -not $script:prevBlank -and $isStart -and
+            $sync.Rx.emote -and $sync.Rx.emote.IsMatch($probe)) { Out-Styled "`n" $null }
+        $script:prevBlank = ($probe -match '^\s*$')
         $style = if ($kind) { $sync.Style[$kind] } else { $null }
         if ($kind -eq 'private' -and $script:privUser) { $style = $script:privUser }
         Out-Styled $line.Substring([Math]::Min($skip, $line.Length)) $style
