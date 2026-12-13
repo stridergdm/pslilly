@@ -263,6 +263,7 @@ $G = @{
     Stick        = $true      # message pane follows new lines (you're at the bottom)
     FixScroll    = $false     # put the pane back at the bottom on the next pump
     Recheck      = $false     # re-measure the pane's position on the next pump
+    Away         = $false     # another window has the focus
     DialogOpen   = $false
     Programmatic = $false     # we're changing the typing box, not you
     LastText     = ''
@@ -448,7 +449,7 @@ function Update-MoreBelow {
 # After switching back to the window, restoring it or resizing it: if you
 # were at the bottom, stay there
 function Restore-PaneBottom {
-    if ($form.WindowState -eq 'Minimized' -or -not $G.Stick) { return }
+    if ($form.WindowState -eq 'Minimized') { $G.Stick = $true; return }
     [PsLilly.Win]::Scroll($out.Handle, 7)
     Update-MoreBelow
 }
@@ -1034,15 +1035,20 @@ $out.Add_KeyDown({
         if ($handled) { $e.SuppressKeyPress = $true; $e.Handled = $true }
     } catch { Show-UiError $_.Exception.Message }
 })
-$out.Add_VScroll({ Update-MoreBelow })
+# (not while a move back to the bottom is pending: Windows' own scrolling
+# when focus returns must not count as you scrolling up)
+$out.Add_VScroll({ if (-not $G.FixScroll) { Update-MoreBelow } })
 # the window comes back to the front / is restored / changes size: these can
 # move the view (Windows scrolls to the cursor, text re-wraps), so put it back
 # at the bottom if that's where you were - on the next pump, after Windows is done
-$out.Add_SizeChanged({ $G.FixScroll = $true })
-$out.Add_GotFocus({ $G.FixScroll = $true })
-$form.Add_Activated({ $G.FixScroll = $true })
-# note where you really were as you leave the window, and after wheel scrolling
-$form.Add_Deactivate({ Update-MoreBelow })
+# Coming back to the window: Windows gives the focus back to the control
+# that had it - if that was the message pane (you'd clicked in it), the
+# pane scrolls to where you clicked, which by now may be far back.
+$form.Add_Deactivate({ Update-MoreBelow; $G.Away = $true })   # where you really were
+$form.Add_Activated({ if ($G.Away) { $G.Away = $false; if ($G.Stick) { $G.FixScroll = $true } } })
+$out.Add_GotFocus({ if ($G.Stick) { $G.FixScroll = $true } })
+$out.Add_SizeChanged({ if ($G.Stick) { $G.FixScroll = $true } })
+# after wheel scrolling, re-measure
 $out.Add_MouseWheel({ $G.Recheck = $true })
 $out.Add_LinkClicked({
     param($sender, $e)
