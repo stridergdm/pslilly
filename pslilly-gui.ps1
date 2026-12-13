@@ -260,6 +260,9 @@ $s.ExtraHelp = @(
 
 $G = @{
     InPump       = $false
+    Stick        = $true      # message pane follows new lines (you're at the bottom)
+    FixScroll    = $false     # put the pane back at the bottom on the next pump
+    Recheck      = $false     # re-measure the pane's position on the next pump
     DialogOpen   = $false
     Programmatic = $false     # we're changing the typing box, not you
     LastText     = ''
@@ -389,7 +392,12 @@ function Show-Records($recs) {
                 'newline' { Add-PaneText "`n" $plain 0 }
             }
         }
-        if ($atBottom) { $selS = [Math]::Max(0, $selS - (Limit-Scrollback)) }
+        if ($atBottom) {
+            $selS = [Math]::Max(0, $selS - (Limit-Scrollback))
+            # keep the cursor at the end, so clicking back into the window
+            # can't scroll back to wherever it was left
+            if ($selL -eq 0) { $selS = $out.TextLength }
+        }
         $out.Select([Math]::Min($selS, $out.TextLength), $selL)
         # Select() can scroll to where the cursor is, so put the view back
         # by line number afterwards (pixel positions break on long histories)
@@ -422,15 +430,27 @@ function Limit-Scrollback {
 }
 
 # Is the end of the text on screen? (by position, not the scroll bar, which
-# is unreliable on long histories)
+# is unreliable on long histories). While the window is minimized or hidden
+# the pane has no height to measure, so keep the last answer - otherwise
+# messages arriving while you're away would leave the pane scrolled back.
 function Test-PaneAtBottom {
+    if ($form.WindowState -eq 'Minimized' -or -not $out.Visible -or $out.ClientSize.Height -lt 8) { return $G.Stick }
     if ($out.TextLength -eq 0) { return $true }
     $y = $out.GetPositionFromCharIndex($out.TextLength - 1).Y
     return $y -lt $out.ClientSize.Height
 }
 
 function Update-MoreBelow {
-    $stMore.Text = if (Test-PaneAtBottom) { '' } else { 'More below - PgDn or Ctrl+End' }
+    $G.Stick = Test-PaneAtBottom
+    $stMore.Text = if ($G.Stick) { '' } else { 'More below - PgDn or Ctrl+End' }
+}
+
+# After switching back to the window, restoring it or resizing it: if you
+# were at the bottom, stay there
+function Restore-PaneBottom {
+    if ($form.WindowState -eq 'Minimized' -or -not $G.Stick) { return }
+    [PsLilly.Win]::Scroll($out.Handle, 7)
+    Update-MoreBelow
 }
 
 function Move-Pane([int]$code) {
@@ -453,6 +473,8 @@ function Invoke-Pump {
     if ($G.InPump) { return }
     $G.InPump = $true
     try {
+        if ($G.FixScroll) { $G.FixScroll = $false; Restore-PaneBottom }
+        elseif ($G.Recheck) { $G.Recheck = $false; Update-MoreBelow }
         Invoke-LillyTick $s
         Read-WindowsEvents
         Read-Records
@@ -1013,6 +1035,15 @@ $out.Add_KeyDown({
     } catch { Show-UiError $_.Exception.Message }
 })
 $out.Add_VScroll({ Update-MoreBelow })
+# the window comes back to the front / is restored / changes size: these can
+# move the view (Windows scrolls to the cursor, text re-wraps), so put it back
+# at the bottom if that's where you were - on the next pump, after Windows is done
+$out.Add_SizeChanged({ $G.FixScroll = $true })
+$out.Add_GotFocus({ $G.FixScroll = $true })
+$form.Add_Activated({ $G.FixScroll = $true })
+# note where you really were as you leave the window, and after wheel scrolling
+$form.Add_Deactivate({ Update-MoreBelow })
+$out.Add_MouseWheel({ $G.Recheck = $true })
 $out.Add_LinkClicked({
     param($sender, $e)
     $u = $e.LinkText
