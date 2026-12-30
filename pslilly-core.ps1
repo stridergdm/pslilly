@@ -17,7 +17,7 @@
     file, You can obtain one at https://mozilla.org/MPL/2.0/.
 #>
 
-$script:LillyVersion = '0.91'
+$script:LillyVersion = '0.92'
 
 # ---------------------------------------------------------------------------
 # Settings. Shared with the console client (pslilly.ps1) through lily.conf;

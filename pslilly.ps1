@@ -277,7 +277,7 @@ $sync = [hashtable]::Synchronized(@{
     InSel      = @()     #   selected text: start, length
     UserStyle  = @{}     # user_<name> -> @(fg, bg) for private messages from that person
     NameSet    = [hashtable]::Synchronized(@{})  # words in user/discussion names (never misspelled)
-    Version    = '0.91'
+    Version    = '0.92'
     Style      = [hashtable]::Synchronized(@{})
     Rx         = [hashtable]::Synchronized(@{})
 })
