@@ -1074,6 +1074,9 @@ function New-LillySession([string]$ConfigPath) {
         PingTimeout  = 60
         AutoAway     = $false
         LeaveAt      = $null    # you sent /detach or /bye at this time: don't reconnect when the server closes
+        TakenOverAt  = $null    # you logged in somewhere else: the server is closing this connection
+        LoggedInAt   = $null
+        QuickDrops   = [System.Collections.Generic.List[DateTime]]::new()   # closed by the server soon after logging in
         Cls          = $null
         PrivUser     = $null
         Styles       = @{}
@@ -1149,7 +1152,8 @@ function Connect-LillySession($s, [switch]$Reconnect) {
     $s.Telnet = 0; $s.TelVerb = 0; $s.ServerEcho = $false
     $s.Pending = ''; $s.Printed = 0; $s.Tail = ''; $s.OpenPartial = $false
     $s.OptionsSent = $false; $s.LoggedIn = $false
-    $s.PingSentAt = $null; $s.BlurbPrompt = $false; $s.LeaveAt = $null
+    $s.PingSentAt = $null; $s.BlurbPrompt = $false; $s.LeaveAt = $null; $s.TakenOverAt = $null
+    if (-not $Reconnect) { $s.QuickDrops.Clear() }   # you asked to connect: start counting afresh
     $s.Cls = $null; $s.PrivUser = $null
     $s.Login.Stage = 'none'
     $s.Decoder = $s.Enc.GetDecoder()
@@ -1202,6 +1206,26 @@ function Invoke-LillyConnectionLost($s, [string]$why, [int]$retryIn = -1) {
         Set-LillyTitle $s $null
         return
     }
+    if ($s.TakenOverAt -and ([DateTime]::UtcNow - $s.TakenOverAt).TotalSeconds -lt 60) {
+        # you logged in from somewhere else; reconnecting would just take the
+        # login back from there (and that client would take it back again...)
+        $s.TakenOverAt = $null
+        Stop-LillyReconnecting $s 'Logged in elsewhere' '*** You logged in from somewhere else, so the server closed this connection. Not reconnecting - type $$reconnect to take it back here. ***'
+        return
+    }
+    if ($why -eq 'closed by the server' -and $s.LoggedInAt -and ([DateTime]::UtcNow - $s.LoggedInAt).TotalSeconds -lt 120) {
+        # Backstop: closed by the server again and again right after logging in
+        # (e.g. another client keeps taking the login back): stop after 3 in 10 minutes
+        $now = [DateTime]::UtcNow
+        $s.QuickDrops.Add($now)
+        $null = $s.QuickDrops.RemoveAll([Predicate[DateTime]]{ param($t) ($now - $t).TotalMinutes -gt 10 })
+        if ($s.QuickDrops.Count -ge 3) {
+            $s.QuickDrops.Clear()
+            Write-LillyNote $s "*** Connection lost ($why). ***"
+            Stop-LillyReconnecting $s 'Not connected' '*** The server keeps closing the connection right after logging in (are you logged in somewhere else?). Not reconnecting - type $$reconnect to try again. ***'
+            return
+        }
+    }
     $failed = $s.Login.Stage -eq 'failed'
     Write-LillyNote $s "*** Connection lost$(if ($why) { " ($why)" }). ***"
     Set-LillyTitle $s $null
@@ -1213,6 +1237,14 @@ function Invoke-LillyConnectionLost($s, [string]$why, [int]$retryIn = -1) {
         Set-LillyStatus $s 'Not connected'
         if (-not $failed) { Write-LillyNote $s '*** Type $$connect to log in again. ***' }
     }
+}
+
+function Stop-LillyReconnecting($s, [string]$status, [string]$note) {
+    $s.State = 'disconnected'
+    $s.LoggedInAt = $null
+    Write-LillyNote $s $note
+    Set-LillyStatus $s $status
+    Set-LillyTitle $s $null
 }
 
 function Start-LillyReconnectWait($s, [int]$seconds = -1) {
@@ -1455,6 +1487,7 @@ function Set-LillyLoggedIn($s) {
     $s.Login.Stage = 'done'
     $s.State = 'connected'
     $s.ReconnectDelay = 5
+    $s.LoggedInAt = [DateTime]::UtcNow
     $s.LastActivity = [DateTime]::UtcNow
     $name = if ($s.Login.Name) { $s.Login.Name } else { 'you' }
     Set-LillyStatus $s "Connected to $($s.Server) as $name"
@@ -1467,6 +1500,8 @@ function Set-LillyLoggedIn($s) {
 function Invoke-LillyLine($s, [string]$line, [int]$skip = 0) {
     # login progress, from plain text lines
     if ($line -match '^\s*\*\*\* (Connected|Redirecting old connection)') { Set-LillyLoggedIn $s }
+    # LambdaMOO tells the OLD connection this when you log in somewhere else
+    if ($line -match '^\s*\*\*\* Redirecting connection to') { $s.TakenOverAt = [DateTime]::UtcNow }
     if ($line -match 'Please enter a blurb') { $s.BlurbPrompt = $true }
     if ($line -match '^\s*(login|password):\s*$') {
         if ($skip -eq 0) { Write-LillyLine $s $line }
@@ -2336,6 +2371,7 @@ function Invoke-LillyLocalCommand($s, [string]$cmd) {
         'reconnect'  {
             if (-not $s.Login.Name -or -not $s.Login.Password) { $s.Out.Add(@{ Type = 'need-login' }); return }
             $s.ReconnectDelay = 5
+            $s.QuickDrops.Clear()
             Connect-LillySession $s -Reconnect
             return
         }
